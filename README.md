@@ -11,15 +11,16 @@ A C++17 utility for measuring round-trip time (RTT), verifying bidirectional MAV
 ### Coordinated Frequency Hopping (`--test-freq`)
 
 When GS is started with `--test-freq`:
-1. Both GS and Drone share an identical **30-entry** table of ALFA AWUS036ACH channels in the **5.15–5.85 GHz** grid (HT20, `BO` regdomain, no 2.4 GHz, excluding ch `144`), where every adjacent step (including wrap-around `29 -> 0`) is separated by **>= 200 MHz** (minimum `205 MHz`). Both nodes start at index `29` (`ch 165 / 5825 MHz`, matching `/etc/wifibroadcast.cfg`), wrap to `[0]`, then step sequentially through `[1]..[29]`.
-2. Every **5 seconds** (configurable via `--freq-interval-ms`), GS embeds a frequency-switch command (`tc1 < 0` control tag) inside the same `TIMESYNC` packet carrying the current `ts1` timestamp.
-3. Upon receiving the command, the Drone sends a confirmation (`FREQ_SWITCH_ACK`, echoing `ts1` back), waits `--switch-delay-ms` (default `120 ms`) so the confirmation leaves WFB-NG on the old frequency, and switches its adapter (`iw dev <iface> set channel <ch> HT20`) to the next table entry.
-4. Immediately upon receiving the confirmation, GS switches its adapter to the next table entry as well.
-5. Both nodes continue exchanging `ts1` timestamps every 200 ms on the new frequency and repeat the switch 5 seconds later, wrapping back to index `0` after index `29`.
+1. Both GS and Drone share an identical **24-entry** table of unique ALFA AWUS036ACH channels in the **5.15–5.85 GHz** grid (HT20, `BO` regdomain, no 2.4 GHz, no duplicates, excluding ch `144`), where every adjacent step (including wrap-around `23 -> 0`) is separated by **>= 200 MHz**.
+2. On startup, both GS and Drone automatically query the current frequency/channel of `--iface` (`iw dev <iface> info`, with `ioctl(SIOCGIWFREQ)` fallback) and map it 1-to-1 to the unique index in the table (`ch 165 / 5825 MHz` resolves to index `[23]`, wrapping next to `[0]`).
+3. Every **5 seconds** (configurable via `--freq-interval-ms`), GS embeds a frequency-switch command (`tc1 < 0` control tag) inside the same `TIMESYNC` packet carrying the current `ts1` timestamp.
+4. Upon receiving the command, the Drone validates and syncs with the requested next index, sends a confirmation (`FREQ_SWITCH_ACK`, echoing `ts1` back), waits `--switch-delay-ms` (default `120 ms`) so the confirmation leaves WFB-NG on the old frequency, and switches its adapter (`iw dev <iface> set channel <ch> HT20`) to the next table entry.
+5. Immediately upon receiving the confirmation, GS switches its adapter to the next table entry as well.
+6. Both nodes continue exchanging `ts1` timestamps every 200 ms on the new frequency and repeat the switch 5 seconds later, wrapping back to index `0` after index `23`.
 
 ## Key Features
 
-* **Zero Third-Party Dependencies:** Uses only C++17 STL and standard Linux POSIX APIs (`sys/socket.h`, `poll.h`, `arpa/inet.h`, `unistd.h`, `sys/wait.h`). No external libraries (`Boost`, `pymavlink`, `c_library_v2`) are required.
+* **Zero Third-Party Dependencies:** Uses only C++17 STL and standard Linux POSIX/kernel APIs (`sys/socket.h`, `poll.h`, `arpa/inet.h`, `unistd.h`, `sys/wait.h`, `sys/ioctl.h`, `linux/wireless.h`). No external libraries (`Boost`, `pymavlink`, `c_library_v2`) are required.
 * **Standalone MAVLink Codec:** Encodes MAVLink v1 (`0xFE`) and decodes both MAVLink v1 (`0xFE`) and MAVLink v2 (`0xFD`) frames with X.25 CRC-16 verification (`CRC_EXTRA = 34` for `TIMESYNC`), safely ignoring unrelated MAVLink messages (`HEARTBEAT`, `RADIO_STATUS`, etc.).
 * **Echo Loop Prevention & In-Band Control:** Normal requests use `tc1 = 0`, normal echo replies use `tc1 > 0`, and coordinated frequency-switch commands/confirmations use signed negative magic tags inside `tc1 < 0` in the exact same `TIMESYNC` frame as `ts1`.
 * **Bounded Memory on Link Loss:** Unacknowledged GS timestamps expire after 5 seconds and are capped at 1024 pending entries.
@@ -35,7 +36,7 @@ wfb_mavlink_ts/
 │   ├── clock_utils.hpp      # Monotonic RPi5 OS uptime ticks (ns)
 │   ├── config.hpp           # CLI argument parsing and node config
 │   ├── drone_runner.hpp     # Airborne echo responder & delayed channel switcher
-│   ├── freq_table.hpp       # 30-channel 5.8 GHz table (>=200 MHz step) & iw switcher
+│   ├── freq_table.hpp       # 24-channel unique 5.8 GHz table (>=200 MHz step) & iw/ioctl switcher
 │   ├── gs_runner.hpp        # GS sender loop, RTT tracker & freq switch initiator
 │   ├── mavlink_codec.hpp    # MAVLink TIMESYNC codec (v1/v2, CRC-16, freq tags)
 │   └── udp_transport.hpp    # RAII UDP socket wrapper with poll()
@@ -50,42 +51,36 @@ wfb_mavlink_ts/
     └── udp_transport.cpp
 ```
 
-## Shared 30-Channel 5.8 GHz Frequency Table
+## Shared 24-Channel 5.8 GHz Frequency Table
 
-All 24 selected 5 GHz HT20 channels (`36..48`, `52..64`, `100..140`, `149..165`, excluding `144`) are included (with 6 channels repeated to reach 30 entries) in randomized order such that adjacent frequencies differ by at least `205 MHz` (`>= 200 MHz`). Entry `[29]` is `ch 165 (5825 MHz)`.
+All 24 selected 5 GHz HT20 channels (`36..48`, `52..64`, `100..140`, `149..165`, excluding `144`) appear **exactly once** (zero duplicates) in randomized order such that adjacent frequencies differ by at least `200 MHz`. Entry `[23]` is `ch 165 (5825 MHz)`.
 
 | Index | Channel | Frequency (MHz) | Step to Next (MHz) |
 | --- | --- | --- | --- |
-| 0 | 108 | 5540 | 300 |
-| 1 | 48 | 5240 | 440 |
-| 2 | 136 | 5680 | 380 |
-| 3 | 60 | 5300 | 465 |
-| 4 | 153 | 5765 | 205 |
-| 5 | 112 | 5560 | 380 |
-| 6 | 36 | 5180 | 440 |
-| 7 | 124 | 5620 | 205 |
-| 8 | 165 | 5825 | 565 |
-| 9 | 52 | 5260 | 505 |
-| 10 | 153 | 5765 | 265 |
-| 11 | 100 | 5500 | 300 |
-| 12 | 40 | 5200 | 460 |
-| 13 | 132 | 5660 | 340 |
-| 14 | 64 | 5320 | 465 |
-| 15 | 157 | 5785 | 205 |
-| 16 | 116 | 5580 | 360 |
-| 17 | 44 | 5220 | 420 |
-| 18 | 128 | 5640 | 360 |
-| 19 | 56 | 5280 | 465 |
-| 20 | 149 | 5745 | 225 |
-| 21 | 104 | 5520 | 280 |
-| 22 | 48 | 5240 | 460 |
-| 23 | 140 | 5700 | 520 |
-| 24 | 36 | 5180 | 625 |
-| 25 | 161 | 5805 | 205 |
-| 26 | 120 | 5600 | 340 |
-| 27 | 52 | 5260 | 240 |
-| 28 | 100 | 5500 | 325 |
-| 29 | 165 | 5825 | 285 *(wrap to 0)* |
+| 0 | 44 | 5220 | 320 |
+| 1 | 108 | 5540 | 205 |
+| 2 | 149 | 5745 | 225 |
+| 3 | 104 | 5520 | 220 |
+| 4 | 60 | 5300 | 360 |
+| 5 | 132 | 5660 | 480 |
+| 6 | 36 | 5180 | 585 |
+| 7 | 153 | 5765 | 265 |
+| 8 | 100 | 5500 | 200 |
+| 9 | 140 | 5700 | 440 |
+| 10 | 52 | 5260 | 380 |
+| 11 | 128 | 5640 | 320 |
+| 12 | 64 | 5320 | 240 |
+| 13 | 112 | 5560 | 225 |
+| 14 | 157 | 5785 | 205 |
+| 15 | 116 | 5580 | 380 |
+| 16 | 40 | 5200 | 400 |
+| 17 | 120 | 5600 | 205 |
+| 18 | 161 | 5805 | 525 |
+| 19 | 56 | 5280 | 400 |
+| 20 | 136 | 5680 | 440 |
+| 21 | 48 | 5240 | 380 |
+| 22 | 124 | 5620 | 205 |
+| 23 | 165 | 5825 | 605 *(wrap to 0)* |
 
 > **Hardware Warning:** Make sure wideband 5 GHz / 5.8 GHz antennas (5.15–5.85 GHz) are connected to both ports of each ALFA AWUS036ACH adapter before transmitting.
 

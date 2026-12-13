@@ -27,6 +27,7 @@ namespace wfb_ts::runner
             uint8_t seq = 0;
         };
 
+        void init_initial_frequency();
         void maybe_initiate_freq_switch(std::chrono::steady_clock::time_point now);
         void send_timestamp(const net::UdpTransport& transport, const net::UdpEndpoint& remote);
         void process_incoming(

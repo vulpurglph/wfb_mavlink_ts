@@ -6,6 +6,7 @@
 #include <array>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 
 namespace wfb_ts::runner
 {
@@ -25,14 +26,66 @@ namespace wfb_ts::runner
         pending_.reserve(64);
     }
 
+    void GroundStationRunner::init_initial_frequency()
+    {
+        const auto& table = rf::FrequencyTable::entries();
+
+        if (config_.dry_run_freq)
+        {
+            current_freq_idx_ = rf::FrequencyTable::INITIAL_INDEX;
+            const auto& entry = table[current_freq_idx_];
+            std::cout << "[GS][FREQ] Dry-run mode: initial index [" << current_freq_idx_
+                << "] ch=" << entry.channel << " (" << entry.freq_mhz << " MHz, "
+                << rf::FrequencyTable::band_name(entry.band) << ")\n";
+            return;
+        }
+
+        rf::FreqEntry detected{};
+        std::string err;
+        if (switcher_.detect_current(detected, err))
+        {
+            std::optional<size_t> idx;
+            if (detected.freq_mhz > 0)
+            {
+                idx = rf::FrequencyTable::find_index_by_freq_mhz(detected.freq_mhz);
+            }
+            if (!idx.has_value() && detected.channel > 0)
+            {
+                idx = rf::FrequencyTable::find_index_by_channel(detected.channel);
+            }
+
+            if (idx.has_value())
+            {
+                current_freq_idx_ = *idx;
+                const auto& entry = table[current_freq_idx_];
+                std::cout << "[GS][FREQ] Detected " << config_.iface
+                    << ": ch=" << entry.channel << " (" << entry.freq_mhz << " MHz, "
+                    << rf::FrequencyTable::band_name(entry.band)
+                    << ") -> table index [" << current_freq_idx_ << "]\n";
+                return;
+            }
+
+            current_freq_idx_ = rf::FrequencyTable::INITIAL_INDEX;
+            const auto& fallback = table[current_freq_idx_];
+            std::cerr << "[GS][FREQ][WARN] Detected " << config_.iface
+                << " on ch=" << detected.channel << " (" << detected.freq_mhz
+                << " MHz), not in table; using fallback index [" << current_freq_idx_
+                << "] ch=" << fallback.channel << " (" << fallback.freq_mhz << " MHz)\n";
+            return;
+        }
+
+        current_freq_idx_ = rf::FrequencyTable::INITIAL_INDEX;
+        const auto& fallback = table[current_freq_idx_];
+        std::cerr << "[GS][FREQ][WARN] Could not detect current frequency on " << config_.iface
+            << " (" << err << "); using default index [" << current_freq_idx_
+            << "] ch=" << fallback.channel << " (" << fallback.freq_mhz << " MHz)\n";
+    }
+
     void GroundStationRunner::run(const std::atomic<bool>& running)
     {
         net::UdpTransport transport;
         transport.open_and_bind(config_.local_host, config_.local_port);
         const net::UdpEndpoint remote = net::UdpTransport::make_endpoint(config_.remote_host, config_.remote_port);
-
-        const auto& table = rf::FrequencyTable::entries();
-        const auto& init_freq = table[current_freq_idx_];
 
         char remote_buf[32];
         std::cout << "[GS] Starting Ground Station\n"
@@ -40,15 +93,15 @@ namespace wfb_ts::runner
             << "[GS] WFB-NG MAVLink tunnel: " << remote.format_to(remote_buf, sizeof(remote_buf)) << "\n"
             << "[GS] Send interval: " << config_.interval_ms << " ms\n";
 
+        init_initial_frequency();
+
         if (config_.test_freq)
         {
+            const auto& table = rf::FrequencyTable::entries();
             std::cout << "[GS][FREQ] Frequency hopping enabled (" << table.size() << " entries"
                 << ", interval=" << config_.freq_interval_ms << " ms"
                 << ", iface=" << config_.iface
-                << (config_.dry_run_freq ? ", dry-run" : "") << ")\n"
-                << "[GS][FREQ] Initial entry [" << current_freq_idx_ << "]: ch=" << init_freq.channel
-                << " (" << init_freq.freq_mhz << " MHz, "
-                << rf::FrequencyTable::band_name(init_freq.band) << ")\n";
+                << (config_.dry_run_freq ? ", dry-run" : "") << ")\n";
         }
         std::cout << std::flush;
 

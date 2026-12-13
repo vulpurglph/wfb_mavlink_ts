@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -25,11 +26,13 @@ namespace wfb_ts::rf
     class FrequencyTable
     {
     public:
-        static constexpr size_t TABLE_SIZE = 30;
+        static constexpr size_t TABLE_SIZE = 24;
         static constexpr size_t INITIAL_INDEX = TABLE_SIZE - 1;
 
         static const std::array<FreqEntry, TABLE_SIZE>& entries() noexcept;
         static size_t next_index(size_t current_idx) noexcept;
+        static std::optional<size_t> find_index_by_freq_mhz(uint16_t freq_mhz) noexcept;
+        static std::optional<size_t> find_index_by_channel(uint16_t channel) noexcept;
         static std::string_view band_name(RadioBand band) noexcept;
     };
 
@@ -38,6 +41,7 @@ namespace wfb_ts::rf
     public:
         ChannelSwitcher(std::string_view iface, bool dry_run);
 
+        bool detect_current(FreqEntry& entry_out, std::string& err_out) const;
         bool switch_to(const FreqEntry& entry, std::string& err_out) const;
 
     private:

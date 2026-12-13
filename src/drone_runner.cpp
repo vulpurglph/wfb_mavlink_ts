@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <iostream>
+#include <optional>
 
 namespace wfb_ts::runner
 {
@@ -23,21 +24,73 @@ namespace wfb_ts::runner
     {
     }
 
+    void DroneRunner::init_initial_frequency()
+    {
+        const auto& table = rf::FrequencyTable::entries();
+
+        if (config_.dry_run_freq)
+        {
+            current_freq_idx_ = rf::FrequencyTable::INITIAL_INDEX;
+            const auto& entry = table[current_freq_idx_];
+            std::cout << "[DRONE][FREQ] Dry-run mode: initial index [" << current_freq_idx_
+                << "] ch=" << entry.channel << " (" << entry.freq_mhz << " MHz, "
+                << rf::FrequencyTable::band_name(entry.band) << ")\n";
+            return;
+        }
+
+        rf::FreqEntry detected{};
+        std::string err;
+        if (switcher_.detect_current(detected, err))
+        {
+            std::optional<size_t> idx;
+            if (detected.freq_mhz > 0)
+            {
+                idx = rf::FrequencyTable::find_index_by_freq_mhz(detected.freq_mhz);
+            }
+            if (!idx.has_value() && detected.channel > 0)
+            {
+                idx = rf::FrequencyTable::find_index_by_channel(detected.channel);
+            }
+
+            if (idx.has_value())
+            {
+                current_freq_idx_ = *idx;
+                const auto& entry = table[current_freq_idx_];
+                std::cout << "[DRONE][FREQ] Detected " << config_.iface
+                    << ": ch=" << entry.channel << " (" << entry.freq_mhz << " MHz, "
+                    << rf::FrequencyTable::band_name(entry.band)
+                    << ") -> table index [" << current_freq_idx_ << "]\n";
+                return;
+            }
+
+            current_freq_idx_ = rf::FrequencyTable::INITIAL_INDEX;
+            const auto& fallback = table[current_freq_idx_];
+            std::cerr << "[DRONE][FREQ][WARN] Detected " << config_.iface
+                << " on ch=" << detected.channel << " (" << detected.freq_mhz
+                << " MHz), not in table; using fallback index [" << current_freq_idx_
+                << "] ch=" << fallback.channel << " (" << fallback.freq_mhz << " MHz)\n";
+            return;
+        }
+
+        current_freq_idx_ = rf::FrequencyTable::INITIAL_INDEX;
+        const auto& fallback = table[current_freq_idx_];
+        std::cerr << "[DRONE][FREQ][WARN] Could not detect current frequency on " << config_.iface
+            << " (" << err << "); using default index [" << current_freq_idx_
+            << "] ch=" << fallback.channel << " (" << fallback.freq_mhz << " MHz)\n";
+    }
+
     void DroneRunner::run(const std::atomic<bool>& running)
     {
         net::UdpTransport transport;
         transport.open_and_bind(config_.local_host, config_.local_port);
 
-        const auto& table = rf::FrequencyTable::entries();
-        const auto& init_freq = table[current_freq_idx_];
-
         std::cout << "[DRONE] Starting airborne echo responder\n"
             << "[DRONE] Listening for MAVLink tunnel on "
-            << config_.local_host << ":" << transport.bound_port() << "\n"
-            << "[DRONE][FREQ] Initial entry [" << current_freq_idx_ << "]: ch=" << init_freq.channel
-            << " (" << init_freq.freq_mhz << " MHz, "
-            << rf::FrequencyTable::band_name(init_freq.band) << ")"
-            << ", iface=" << config_.iface
+            << config_.local_host << ":" << transport.bound_port() << "\n";
+
+        init_initial_frequency();
+
+        std::cout << "[DRONE][FREQ] Config: iface=" << config_.iface
             << ", switch_delay=" << config_.drone_switch_delay_ms << " ms"
             << (config_.dry_run_freq ? ", dry-run" : "") << "\n"
             << std::flush;
@@ -192,21 +245,30 @@ namespace wfb_ts::runner
                 uint16_t cmd_to_idx = 0;
                 mavlink::MavlinkCodec::decode_freq_ctrl_tc1(msg.tc1, is_ack, cmd_from_idx, cmd_to_idx);
 
+                const bool cmd_valid =
+                    (cmd_from_idx < rf::FrequencyTable::TABLE_SIZE) &&
+                    (cmd_to_idx == rf::FrequencyTable::next_index(cmd_from_idx));
+
+                const size_t local_next_idx = rf::FrequencyTable::next_index(current_freq_idx_);
                 const size_t next_idx = switch_scheduled_
                     ? scheduled_freq_idx_
-                    : rf::FrequencyTable::next_index(current_freq_idx_);
+                    : (cmd_valid ? static_cast<size_t>(cmd_to_idx) : local_next_idx);
 
-                if (!switch_scheduled_ && cmd_to_idx != next_idx)
+                if (!switch_scheduled_ && cmd_valid && cmd_to_idx != local_next_idx)
                 {
-                    std::cerr << "[DRONE][FREQ][WARN] Index mismatch: local next=" << next_idx
-                        << ", GS requested=" << cmd_to_idx
-                        << " (using local next entry)\n"
+                    std::cout << "[DRONE][FREQ] Resyncing index with GS: local [" << current_freq_idx_
+                        << " -> " << local_next_idx << "], GS [" << cmd_from_idx
+                        << " -> " << cmd_to_idx << "]\n"
                         << std::flush;
                 }
 
+                const uint16_t ack_from_idx = cmd_valid
+                    ? cmd_from_idx
+                    : static_cast<uint16_t>(current_freq_idx_);
+
                 const int64_t ack_tc1 = mavlink::MavlinkCodec::encode_freq_ctrl_tc1(
                     true,
-                    static_cast<uint16_t>(current_freq_idx_),
+                    ack_from_idx,
                     static_cast<uint16_t>(next_idx));
 
                 const uint8_t reply_seq = tx_seq_++;

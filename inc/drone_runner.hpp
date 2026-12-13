@@ -21,6 +21,7 @@ namespace wfb_ts::runner
         void run(const std::atomic<bool>& running);
 
     private:
+        void init_initial_frequency();
         int compute_poll_timeout_ms(std::chrono::steady_clock::time_point now) const noexcept;
         void process_timers(
             const net::UdpTransport& transport,
