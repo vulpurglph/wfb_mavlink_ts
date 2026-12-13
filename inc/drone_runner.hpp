@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace wfb_ts::runner
 {
@@ -32,6 +33,7 @@ namespace wfb_ts::runner
             size_t size,
             const net::UdpEndpoint& sender,
             mavlink::DecodeResult& decoded);
+        void apply_freq_switch(size_t target_idx, std::string_view reason);
 
         cli::AppConfig config_;
         rf::ChannelSwitcher switcher_;
@@ -39,6 +41,8 @@ namespace wfb_ts::runner
         uint64_t total_echoed_ = 0;
         uint64_t total_freq_switches_ = 0;
         size_t current_freq_idx_ = rf::FrequencyTable::INITIAL_INDEX;
+
+        // --test-freq delayed switch state
         bool switch_scheduled_ = false;
         size_t scheduled_freq_idx_ = 0;
         std::chrono::steady_clock::time_point switch_exec_at_{};
@@ -46,6 +50,9 @@ namespace wfb_ts::runner
         std::chrono::steady_clock::time_point second_ack_at_{};
         net::UdpEndpoint second_ack_target_{};
         std::array<uint8_t, mavlink::MavlinkCodec::TIMESYNC_V1_FRAME_LEN> second_ack_frame_{};
+
+        // --auto-freq link-loss watchdog state
+        std::chrono::steady_clock::time_point last_ts_rx_at_{};
     };
 
 }  // namespace wfb_ts::runner

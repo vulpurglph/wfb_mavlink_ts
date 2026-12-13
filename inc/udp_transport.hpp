@@ -38,6 +38,10 @@ namespace wfb_ts::net
         ssize_t recv_from(uint8_t* buf, size_t max_len, UdpEndpoint& src_out, int timeout_ms) const;
 
         uint16_t bound_port() const noexcept;
+        int native_handle() const noexcept
+        {
+            return socket_fd_;
+        }
 
     private:
         void close_socket() noexcept;

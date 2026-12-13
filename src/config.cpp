@@ -25,14 +25,14 @@ namespace wfb_ts::cli
             return msg;
         }
 
-        template <typename UInt>
-        static UInt parse_uint(std::string_view val, std::string_view flag)
+        template <typename IntType>
+        static IntType parse_int(std::string_view val, std::string_view flag)
         {
             if (val.empty())
             {
                 throw std::invalid_argument(build_msg("Empty value for ", flag));
             }
-            UInt num = 0;
+            IntType num = 0;
             const char* begin = val.data();
             const char* end = val.data() + val.size();
             const auto res = std::from_chars(begin, end, num);
@@ -45,12 +45,12 @@ namespace wfb_ts::cli
 
         static uint16_t parse_port(std::string_view val, std::string_view flag)
         {
-            return parse_uint<uint16_t>(val, flag);
+            return parse_int<uint16_t>(val, flag);
         }
 
         static uint32_t parse_positive_u32(std::string_view val, std::string_view flag)
         {
-            const uint32_t num = parse_uint<uint32_t>(val, flag);
+            const uint32_t num = parse_int<uint32_t>(val, flag);
             if (num == 0)
             {
                 throw std::invalid_argument(build_msg("Value must be > 0 for ", flag, ": ", val));
@@ -60,7 +60,12 @@ namespace wfb_ts::cli
 
         static uint8_t parse_u8(std::string_view val, std::string_view flag)
         {
-            return parse_uint<uint8_t>(val, flag);
+            return parse_int<uint8_t>(val, flag);
+        }
+
+        static int32_t parse_i32(std::string_view val, std::string_view flag)
+        {
+            return parse_int<int32_t>(val, flag);
         }
 
         static bool is_valid_iface(std::string_view iface) noexcept
@@ -91,21 +96,28 @@ namespace wfb_ts::cli
         std::cout
             << "Usage: " << prog_name << " --mode <gs|drone> [options]\n\n"
             << "Options:\n"
-            << "  --mode <gs|drone>         Node role: gs (ground station) or drone (air unit) [required]\n"
-            << "  --local-host <ip>         Local IP address to bind (default: 0.0.0.0)\n"
-            << "  --local-port <port>       Local UDP port (gs: 0, drone: 14550)\n"
-            << "  --remote-host <ip>        WFB-NG tunnel IP address (gs: 127.0.0.1)\n"
-            << "  --remote-port <port>      WFB-NG tunnel UDP port (gs: 14550)\n"
-            << "  --interval-ms <ms>        GS send interval in milliseconds (default: 200)\n"
-            << "  --sys-id <id>             MAVLink System ID (gs: 255, drone: 1)\n"
-            << "  --comp-id <id>            MAVLink Component ID (default: 190)\n"
-            << "  --test-freq               Enable coordinated channel hopping every 5s (gs)\n"
-            << "  --iface <name>            Wi-Fi monitor interface for iw (default: wlan1)\n"
-            << "  --freq-interval-ms <ms>   Channel switch interval for --test-freq (default: 5000)\n"
-            << "  --switch-delay-ms <ms>    Drone delay after ACK before iw switch (default: 120)\n"
-            << "  --dry-run-freq            Simulate channel switches without invoking iw\n"
-            << "  --verbose                 Enable verbose per-packet logging\n"
-            << "  --help                    Show this help message\n";
+            << "  --mode <gs|drone>           Node role: gs (ground station) or drone (air unit) [required]\n"
+            << "  --local-host <ip>           Local IP address to bind (default: 0.0.0.0)\n"
+            << "  --local-port <port>         Local UDP port (gs: 0, drone: 14550)\n"
+            << "  --remote-host <ip>          WFB-NG tunnel IP address (gs: 127.0.0.1)\n"
+            << "  --remote-port <port>        WFB-NG tunnel UDP port (gs: 14550)\n"
+            << "  --interval-ms <ms>          GS send interval in milliseconds (default: 200)\n"
+            << "  --sys-id <id>               MAVLink System ID (gs: 255, drone: 1)\n"
+            << "  --comp-id <id>              MAVLink Component ID (default: 190)\n"
+            << "  --test-freq                 Periodic 5s channel hopping test (gs, mutually exclusive with --auto-freq)\n"
+            << "  --auto-freq                 Anti-jamming automatic frequency hopping (gs/drone, mutually exclusive with --test-freq)\n"
+            << "  --iface <name>              Wi-Fi monitor interface for iw (default: " << rf::DEFAULT_IFACE << ")\n"
+            << "  --freq-interval-ms <ms>     Channel switch interval for --test-freq (default: 5000)\n"
+            << "  --switch-delay-ms <ms>      Drone delay after ACK before iw switch in --test-freq (default: 120)\n"
+            << "  --gs-switch-delay-ms <ms>   GS TX flush delay before iw switch in --auto-freq (default: 20)\n"
+            << "  --auto-timeout-ms <ms>      Link-loss timeout before auto-switch in --auto-freq (default: 3000)\n"
+            << "  --rssi-red <dbm>            Red-zone RSSI threshold (< value triggers switch, default: -82)\n"
+            << "  --snr-red <db>              Red-zone SNR threshold (< value triggers switch, default: 8)\n"
+            << "  --stats-host <ip>           WFB-NG JSON telemetry host (default: 127.0.0.1)\n"
+            << "  --stats-port <port>         WFB-NG JSON telemetry TCP port (default: 8103)\n"
+            << "  --dry-run-freq              Simulate channel switches without invoking iw\n"
+            << "  --verbose                   Enable verbose per-packet logging\n"
+            << "  --help                      Show this help message\n";
     }
 
     bool parse_args(int argc, const char* const argv[], AppConfig& out_config)
@@ -183,6 +195,10 @@ namespace wfb_ts::cli
             {
                 out_config.test_freq = true;
             }
+            else if (arg == "--auto-freq")
+            {
+                out_config.auto_freq = true;
+            }
             else if (arg == "--iface")
             {
                 const std::string_view val = need_value(arg);
@@ -198,7 +214,36 @@ namespace wfb_ts::cli
             }
             else if (arg == "--switch-delay-ms")
             {
-                out_config.drone_switch_delay_ms = detail::parse_uint<uint32_t>(need_value(arg), arg);
+                out_config.drone_switch_delay_ms = detail::parse_int<uint32_t>(need_value(arg), arg);
+            }
+            else if (arg == "--gs-switch-delay-ms")
+            {
+                out_config.gs_switch_delay_ms = detail::parse_int<uint32_t>(need_value(arg), arg);
+            }
+            else if (arg == "--auto-timeout-ms")
+            {
+                out_config.auto_timeout_ms = detail::parse_positive_u32(need_value(arg), arg);
+            }
+            else if (arg == "--rssi-red")
+            {
+                out_config.rssi_red_dbm = detail::parse_i32(need_value(arg), arg);
+            }
+            else if (arg == "--snr-red")
+            {
+                out_config.snr_red_db = detail::parse_i32(need_value(arg), arg);
+            }
+            else if (arg == "--stats-host")
+            {
+                const std::string_view val = need_value(arg);
+                out_config.stats_host.assign(val.data(), val.size());
+            }
+            else if (arg == "--stats-port")
+            {
+                out_config.stats_port = detail::parse_port(need_value(arg), arg);
+                if (out_config.stats_port == 0)
+                {
+                    throw std::invalid_argument("Stats port must be > 0");
+                }
             }
             else if (arg == "--dry-run-freq")
             {
@@ -217,6 +262,11 @@ namespace wfb_ts::cli
         if (!mode_set)
         {
             throw std::invalid_argument("Missing required parameter --mode <gs|drone>");
+        }
+
+        if (out_config.test_freq && out_config.auto_freq)
+        {
+            throw std::invalid_argument("Options --test-freq and --auto-freq are mutually exclusive");
         }
 
         if (out_config.role == AppRole::Drone)

@@ -10,6 +10,8 @@
 namespace wfb_ts::rf
 {
 
+    inline constexpr std::string_view DEFAULT_IFACE = "wfb0";
+
     enum class RadioBand
     {
         Band2G4,

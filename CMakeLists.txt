@@ -16,6 +16,7 @@ add_executable(wfb_mavlink_ts
     src/freq_table.cpp
     src/mavlink_codec.cpp
     src/udp_transport.cpp
+    src/wfb_stats_client.cpp
     src/gs_runner.cpp
     src/drone_runner.cpp
 )

@@ -90,10 +90,23 @@ namespace wfb_ts::runner
 
         init_initial_frequency();
 
-        std::cout << "[DRONE][FREQ] Config: iface=" << config_.iface
-            << ", switch_delay=" << config_.drone_switch_delay_ms << " ms"
-            << (config_.dry_run_freq ? ", dry-run" : "") << "\n"
-            << std::flush;
+        if (config_.auto_freq)
+        {
+            const auto& table = rf::FrequencyTable::entries();
+            std::cout << "[DRONE][AUTO_FREQ] Anti-jamming mode enabled (" << table.size() << " entries"
+                << ", timeout=" << config_.auto_timeout_ms << " ms"
+                << ", iface=" << config_.iface
+                << (config_.dry_run_freq ? ", dry-run" : "") << ")\n";
+        }
+        else
+        {
+            std::cout << "[DRONE][FREQ] Config: iface=" << config_.iface
+                << ", switch_delay=" << config_.drone_switch_delay_ms << " ms"
+                << (config_.dry_run_freq ? ", dry-run" : "") << "\n";
+        }
+        std::cout << std::flush;
+
+        last_ts_rx_at_ = std::chrono::steady_clock::now();
 
         std::array<uint8_t, drone_defaults::RX_BUFFER_SIZE> rx_buf{};
         mavlink::DecodeResult decoded;
@@ -134,6 +147,13 @@ namespace wfb_ts::runner
             timeout_ms = std::min(timeout_ms, std::max<int>(0, static_cast<int>(rem)));
         }
 
+        if (config_.auto_freq)
+        {
+            const auto deadline = last_ts_rx_at_ + std::chrono::milliseconds(config_.auto_timeout_ms);
+            const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+            timeout_ms = std::min(timeout_ms, std::max<int>(0, static_cast<int>(rem)));
+        }
+
         return timeout_ms;
     }
 
@@ -157,26 +177,50 @@ namespace wfb_ts::runner
 
         if (switch_scheduled_ && now >= switch_exec_at_)
         {
-            const auto& table = rf::FrequencyTable::entries();
-            const auto& next_entry = table[scheduled_freq_idx_];
-
-            std::string err;
-            if (switcher_.switch_to(next_entry, err))
-            {
-                current_freq_idx_ = scheduled_freq_idx_;
-                ++total_freq_switches_;
-                std::cout << "[DRONE][FREQ] Switched to [" << current_freq_idx_ << "] ch=" << next_entry.channel
-                    << " (" << next_entry.freq_mhz << " MHz, "
-                    << rf::FrequencyTable::band_name(next_entry.band) << ")\n"
-                    << std::flush;
-            }
-            else
-            {
-                std::cerr << "[DRONE][FREQ][ERR] " << err << "\n" << std::flush;
-            }
-
+            apply_freq_switch(scheduled_freq_idx_, "FREQ");
             switch_scheduled_ = false;
             second_ack_pending_ = false;
+        }
+
+        if (config_.auto_freq)
+        {
+            const auto elapsed = now - last_ts_rx_at_;
+            if (elapsed >= std::chrono::milliseconds(config_.auto_timeout_ms))
+            {
+                const size_t next_idx = rf::FrequencyTable::next_index(current_freq_idx_);
+                const auto& table = rf::FrequencyTable::entries();
+                const auto& nxt = table[next_idx];
+
+                std::cout << "[DRONE][AUTO_FREQ] No timestamp from GS for " << config_.auto_timeout_ms
+                    << " ms -> auto-switching to [" << next_idx << "] ch=" << nxt.channel
+                    << " (" << nxt.freq_mhz << " MHz)\n"
+                    << std::flush;
+
+                apply_freq_switch(next_idx, "AUTO_FREQ");
+                last_ts_rx_at_ = std::chrono::steady_clock::now();
+            }
+        }
+    }
+
+    void DroneRunner::apply_freq_switch(size_t target_idx, std::string_view reason)
+    {
+        const auto& table = rf::FrequencyTable::entries();
+        const auto& next_entry = table[target_idx];
+
+        std::string err;
+        if (switcher_.switch_to(next_entry, err))
+        {
+            current_freq_idx_ = target_idx;
+            ++total_freq_switches_;
+            std::cout << "[DRONE][" << reason << "] Switched to [" << current_freq_idx_
+                << "] ch=" << next_entry.channel
+                << " (" << next_entry.freq_mhz << " MHz, "
+                << rf::FrequencyTable::band_name(next_entry.band) << ")\n"
+                << std::flush;
+        }
+        else
+        {
+            std::cerr << "[DRONE][" << reason << "][ERR] " << err << "\n" << std::flush;
         }
     }
 
@@ -205,6 +249,8 @@ namespace wfb_ts::runner
 
             if (kind == mavlink::TimesyncKind::TimestampReq)
             {
+                last_ts_rx_at_ = std::chrono::steady_clock::now();
+
                 int64_t drone_ticks = time::ClockUtils::uptime_ticks_ns();
                 if (drone_ticks == 0)
                 {
@@ -250,6 +296,25 @@ namespace wfb_ts::runner
                     (cmd_to_idx == rf::FrequencyTable::next_index(cmd_from_idx));
 
                 const size_t local_next_idx = rf::FrequencyTable::next_index(current_freq_idx_);
+
+                if (config_.auto_freq)
+                {
+                    const size_t next_idx = cmd_valid ? static_cast<size_t>(cmd_to_idx) : local_next_idx;
+                    const auto& table = rf::FrequencyTable::entries();
+                    const auto& nxt = table[next_idx];
+
+                    char uptime_buf[32];
+                    std::cout << "[DRONE][AUTO_FREQ] Received switch cmd with ts1=" << msg.ts1 << " ("
+                        << time::ClockUtils::format_uptime(msg.ts1, uptime_buf, sizeof(uptime_buf)) << ")"
+                        << " -> switching immediately (no ACK) to [" << next_idx << "] ch=" << nxt.channel
+                        << " (" << nxt.freq_mhz << " MHz)\n"
+                        << std::flush;
+
+                    apply_freq_switch(next_idx, "AUTO_FREQ");
+                    last_ts_rx_at_ = std::chrono::steady_clock::now();
+                    continue;
+                }
+
                 const size_t next_idx = switch_scheduled_
                     ? scheduled_freq_idx_
                     : (cmd_valid ? static_cast<size_t>(cmd_to_idx) : local_next_idx);
