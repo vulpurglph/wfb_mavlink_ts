@@ -162,3 +162,107 @@ On the **Ground Station**:
 ```bash
 sudo ./build/wfb_mavlink_ts --mode gs --test-freq --verbose
 ```
+
+## Running as Systemd Services (`--auto-freq`)
+
+To run the anti-jamming `--auto-freq` mode automatically at boot on both Raspberry Pi 5 boards, install the binary into `/usr/local/bin` and configure `systemd` services.
+
+> **Important:** Make sure `/etc/wifibroadcast.cfg` has `peer = 'listen://0.0.0.0:14550'` under `[gs_mavlink]` on the GS and `peer = 'connect://127.0.0.1:14550'` under `[drone_mavlink]` on the Drone. Services `tx12-mavlink`, `tx12-recv`, and `channel-watchdog` must be stopped/disabled so they do not conflict with UDP port `14550` or channel control on `wfb0`.
+
+### 1. Install the Binary (on Both GS and Drone)
+
+```bash
+sudo install -m 0755 ./build/wfb_mavlink_ts /usr/local/bin/wfb_mavlink_ts
+```
+
+### 2. Drone Systemd Service
+
+Stop and disable conflicting services on the **Drone**:
+```bash
+sudo systemctl disable --now tx12-recv.service channel-watchdog.service 2>/dev/null || true
+```
+
+Create `/etc/systemd/system/wfb-auto-freq-drone.service`:
+```ini
+[Unit]
+Description=WFB-NG MAVLink Anti-Jamming Auto-Freq Service (Drone)
+After=network.target wifibroadcast@drone.service
+Wants=wifibroadcast@drone.service
+
+[Service]
+Type=simple
+User=root
+ExecStartPre=/bin/sleep 2
+ExecStart=/usr/local/bin/wfb_mavlink_ts --mode drone --auto-freq
+Restart=always
+RestartSec=3
+KillSignal=SIGINT
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Enable and start the service on the **Drone**:
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now wfb-auto-freq-drone.service
+```
+
+Check status and live logs:
+```bash
+sudo systemctl status wfb-auto-freq-drone.service
+sudo journalctl -u wfb-auto-freq-drone.service -f
+```
+
+### 3. Ground Station Systemd Service
+
+Stop and disable the conflicting RC service on the **Ground Station**:
+```bash
+sudo systemctl disable --now tx12-mavlink.service 2>/dev/null || true
+```
+
+Create `/etc/systemd/system/wfb-auto-freq-gs.service`:
+```ini
+[Unit]
+Description=WFB-NG MAVLink Anti-Jamming Auto-Freq Service (Ground Station)
+After=network.target wifibroadcast@gs.service
+Wants=wifibroadcast@gs.service
+
+[Service]
+Type=simple
+User=root
+ExecStartPre=/bin/sleep 2
+ExecStart=/usr/local/bin/wfb_mavlink_ts --mode gs --auto-freq
+Restart=always
+RestartSec=3
+KillSignal=SIGINT
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Enable and start the service on the **Ground Station**:
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now wfb-auto-freq-gs.service
+```
+
+Check status and live logs:
+```bash
+sudo systemctl status wfb-auto-freq-gs.service
+sudo journalctl -u wfb-auto-freq-gs.service -f
+```
+
+### 4. Disabling `--auto-freq` Services and Restoring RC Services
+
+If you want to revert to normal RC MAVLink operation (`tx12-mavlink` / `tx12-recv`) and `channel-watchdog`:
+
+```bash
+# On Ground Station:
+sudo systemctl disable --now wfb-auto-freq-gs.service
+sudo systemctl enable --now tx12-mavlink.service
+
+# On Drone:
+sudo systemctl disable --now wfb-auto-freq-drone.service
+sudo systemctl enable --now tx12-recv.service channel-watchdog.service
+```
