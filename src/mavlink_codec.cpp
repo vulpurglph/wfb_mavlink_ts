@@ -12,8 +12,76 @@ namespace wfb_ts::mavlink
         constexpr uint8_t V2_HEADER_LEN = 10;
         constexpr uint8_t V2_IFLAG_SIGNED = 0x01;
         constexpr size_t V2_SIGNATURE_LEN = 13;
+        constexpr uint32_t FREQ_CTRL_REQ_MAGIC = 0xCAFE0001U;
+        constexpr uint32_t FREQ_CTRL_ACK_MAGIC = 0xCAFE0002U;
 
     }  // namespace protocol
+
+    int64_t MavlinkCodec::encode_freq_ctrl_tc1(
+        bool is_ack,
+        uint16_t from_idx,
+        uint16_t to_idx) noexcept
+    {
+        const uint32_t magic = is_ack ? protocol::FREQ_CTRL_ACK_MAGIC : protocol::FREQ_CTRL_REQ_MAGIC;
+        const uint64_t raw =
+            (static_cast<uint64_t>(magic) << 32) |
+            (static_cast<uint64_t>(from_idx) << 16) |
+            static_cast<uint64_t>(to_idx);
+        int64_t tc1 = 0;
+        std::memcpy(&tc1, &raw, sizeof(tc1));
+        return tc1;
+    }
+
+    bool MavlinkCodec::decode_freq_ctrl_tc1(
+        int64_t tc1,
+        bool& is_ack_out,
+        uint16_t& from_idx_out,
+        uint16_t& to_idx_out) noexcept
+    {
+        if (tc1 >= 0)
+        {
+            return false;
+        }
+
+        uint64_t raw = 0;
+        std::memcpy(&raw, &tc1, sizeof(raw));
+        const uint32_t magic = static_cast<uint32_t>(raw >> 32);
+
+        if (magic == protocol::FREQ_CTRL_REQ_MAGIC)
+        {
+            is_ack_out = false;
+        }
+        else if (magic == protocol::FREQ_CTRL_ACK_MAGIC)
+        {
+            is_ack_out = true;
+        }
+        else
+        {
+            return false;
+        }
+
+        from_idx_out = static_cast<uint16_t>((raw >> 16) & 0xFFFFU);
+        to_idx_out = static_cast<uint16_t>(raw & 0xFFFFU);
+        return true;
+    }
+
+    TimesyncKind MavlinkCodec::classify_tc1(int64_t tc1) noexcept
+    {
+        if (tc1 == 0)
+        {
+            return TimesyncKind::TimestampReq;
+        }
+
+        bool is_ack = false;
+        uint16_t from_idx = 0;
+        uint16_t to_idx = 0;
+        if (decode_freq_ctrl_tc1(tc1, is_ack, from_idx, to_idx))
+        {
+            return is_ack ? TimesyncKind::FreqSwitchAck : TimesyncKind::FreqSwitchReq;
+        }
+
+        return TimesyncKind::TimestampAck;
+    }
 
     void MavlinkCodec::crc_accumulate(uint8_t byte, uint16_t& crc) noexcept
     {

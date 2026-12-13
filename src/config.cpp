@@ -48,7 +48,7 @@ namespace wfb_ts::cli
             return parse_uint<uint16_t>(val, flag);
         }
 
-        static uint32_t parse_interval(std::string_view val, std::string_view flag)
+        static uint32_t parse_positive_u32(std::string_view val, std::string_view flag)
         {
             const uint32_t num = parse_uint<uint32_t>(val, flag);
             if (num == 0)
@@ -63,6 +63,27 @@ namespace wfb_ts::cli
             return parse_uint<uint8_t>(val, flag);
         }
 
+        static bool is_valid_iface(std::string_view iface) noexcept
+        {
+            if (iface.empty() || iface.size() > 15)
+            {
+                return false;
+            }
+            for (char ch : iface)
+            {
+                const bool ok =
+                    (ch >= 'a' && ch <= 'z') ||
+                    (ch >= 'A' && ch <= 'Z') ||
+                    (ch >= '0' && ch <= '9') ||
+                    ch == '-' || ch == '_' || ch == '.';
+                if (!ok)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
     }  // namespace detail
 
     void print_usage(std::string_view prog_name)
@@ -70,16 +91,21 @@ namespace wfb_ts::cli
         std::cout
             << "Usage: " << prog_name << " --mode <gs|drone> [options]\n\n"
             << "Options:\n"
-            << "  --mode <gs|drone>      Node role: gs (ground station) or drone (air unit) [required]\n"
-            << "  --local-host <ip>      Local IP address to bind (default: 0.0.0.0)\n"
-            << "  --local-port <port>    Local UDP port (gs: 0, drone: 14550)\n"
-            << "  --remote-host <ip>     WFB-NG tunnel IP address (gs: 127.0.0.1)\n"
-            << "  --remote-port <port>   WFB-NG tunnel UDP port (gs: 14550)\n"
-            << "  --interval-ms <ms>     GS send interval in milliseconds (default: 200)\n"
-            << "  --sys-id <id>          MAVLink System ID (gs: 255, drone: 1)\n"
-            << "  --comp-id <id>         MAVLink Component ID (default: 190)\n"
-            << "  --verbose              Enable verbose per-packet logging\n"
-            << "  --help                 Show this help message\n";
+            << "  --mode <gs|drone>         Node role: gs (ground station) or drone (air unit) [required]\n"
+            << "  --local-host <ip>         Local IP address to bind (default: 0.0.0.0)\n"
+            << "  --local-port <port>       Local UDP port (gs: 0, drone: 14550)\n"
+            << "  --remote-host <ip>        WFB-NG tunnel IP address (gs: 127.0.0.1)\n"
+            << "  --remote-port <port>      WFB-NG tunnel UDP port (gs: 14550)\n"
+            << "  --interval-ms <ms>        GS send interval in milliseconds (default: 200)\n"
+            << "  --sys-id <id>             MAVLink System ID (gs: 255, drone: 1)\n"
+            << "  --comp-id <id>            MAVLink Component ID (default: 190)\n"
+            << "  --test-freq               Enable coordinated channel hopping every 5s (gs)\n"
+            << "  --iface <name>            Wi-Fi monitor interface for iw (default: wlan1)\n"
+            << "  --freq-interval-ms <ms>   Channel switch interval for --test-freq (default: 5000)\n"
+            << "  --switch-delay-ms <ms>    Drone delay after ACK before iw switch (default: 120)\n"
+            << "  --dry-run-freq            Simulate channel switches without invoking iw\n"
+            << "  --verbose                 Enable verbose per-packet logging\n"
+            << "  --help                    Show this help message\n";
     }
 
     bool parse_args(int argc, const char* const argv[], AppConfig& out_config)
@@ -142,7 +168,7 @@ namespace wfb_ts::cli
             }
             else if (arg == "--interval-ms")
             {
-                out_config.interval_ms = detail::parse_interval(need_value(arg), arg);
+                out_config.interval_ms = detail::parse_positive_u32(need_value(arg), arg);
             }
             else if (arg == "--sys-id")
             {
@@ -152,6 +178,31 @@ namespace wfb_ts::cli
             else if (arg == "--comp-id")
             {
                 out_config.comp_id = detail::parse_u8(need_value(arg), arg);
+            }
+            else if (arg == "--test-freq")
+            {
+                out_config.test_freq = true;
+            }
+            else if (arg == "--iface")
+            {
+                const std::string_view val = need_value(arg);
+                if (!detail::is_valid_iface(val))
+                {
+                    throw std::invalid_argument(detail::build_msg("Invalid interface name: ", val));
+                }
+                out_config.iface.assign(val.data(), val.size());
+            }
+            else if (arg == "--freq-interval-ms")
+            {
+                out_config.freq_interval_ms = detail::parse_positive_u32(need_value(arg), arg);
+            }
+            else if (arg == "--switch-delay-ms")
+            {
+                out_config.drone_switch_delay_ms = detail::parse_uint<uint32_t>(need_value(arg), arg);
+            }
+            else if (arg == "--dry-run-freq")
+            {
+                out_config.dry_run_freq = true;
             }
             else if (arg == "--verbose")
             {

@@ -24,6 +24,11 @@ namespace wfb_ts::cli
         uint8_t sys_id = 255;
         uint8_t comp_id = 190;
         bool verbose = false;
+        bool test_freq = false;
+        std::string iface = "wlan1";
+        uint32_t freq_interval_ms = 5000;
+        uint32_t drone_switch_delay_ms = 120;
+        bool dry_run_freq = false;
     };
 
     bool parse_args(int argc, const char* const argv[], AppConfig& out_config);

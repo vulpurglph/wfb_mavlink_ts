@@ -8,6 +8,14 @@
 namespace wfb_ts::mavlink
 {
 
+    enum class TimesyncKind
+    {
+        TimestampReq,
+        TimestampAck,
+        FreqSwitchReq,
+        FreqSwitchAck
+    };
+
     struct TimesyncMessage
     {
         int64_t tc1 = 0;
@@ -33,6 +41,19 @@ namespace wfb_ts::mavlink
         static constexpr uint8_t TIMESYNC_PAYLOAD_LEN = 16;
         static constexpr uint8_t TIMESYNC_CRC_EXTRA = 34;
         static constexpr size_t TIMESYNC_V1_FRAME_LEN = 6 + TIMESYNC_PAYLOAD_LEN + 2;
+
+        static int64_t encode_freq_ctrl_tc1(
+            bool is_ack,
+            uint16_t from_idx,
+            uint16_t to_idx) noexcept;
+
+        static bool decode_freq_ctrl_tc1(
+            int64_t tc1,
+            bool& is_ack_out,
+            uint16_t& from_idx_out,
+            uint16_t& to_idx_out) noexcept;
+
+        static TimesyncKind classify_tc1(int64_t tc1) noexcept;
 
         static std::array<uint8_t, TIMESYNC_V1_FRAME_LEN> encode_timesync_v1(
             uint8_t seq,
